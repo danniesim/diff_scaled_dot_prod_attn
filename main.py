@@ -3,12 +3,80 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from anthropic import AsyncAnthropic
+import os
+import httpx
+from anthropic import (
+    AsyncAnthropic,
+    RateLimitError,
+    APITimeoutError,
+    APIConnectionError,
+)
 from anthropic.types import MessageParam, ToolUnionParam
 
 from task import PROMPT, TOOL_HANDLERS, TOOLS, grading_func
 
-MAX_TOKENS = 1000
+MAX_TOKENS = 10000
+
+# Concurrency and retry controls to avoid API 429s
+CONCURRENCY_LIMIT = int(os.getenv("ANTHROPIC_CONCURRENCY", "3"))
+MAX_RETRIES = int(os.getenv("ANTHROPIC_MAX_RETRIES", "4"))
+INITIAL_BACKOFF = float(os.getenv("ANTHROPIC_INITIAL_BACKOFF", "0.5"))
+BACKOFF_MULTIPLIER = float(os.getenv("ANTHROPIC_BACKOFF_MULTIPLIER", "2.0"))
+
+# Global semaphore to throttle concurrent Anthropic requests
+_anthropic_semaphore = asyncio.Semaphore(CONCURRENCY_LIMIT)
+
+# Single shared async HTTP client + Anthropic client with connection limits
+_httpx_limits = httpx.Limits(
+    max_connections=max(1, CONCURRENCY_LIMIT),
+    max_keepalive_connections=max(1, CONCURRENCY_LIMIT),
+)
+_httpx_client = httpx.AsyncClient(
+    limits=_httpx_limits,
+    timeout=httpx.Timeout(60.0))
+CLIENT = AsyncAnthropic(http_client=_httpx_client, max_retries=1)
+
+
+async def _anthropic_call_with_retries(**kwargs):
+    """Call Anthropic messages.create with semaphore + exponential backoff.
+
+    This reduces concurrent connections and gracefully handles 429/timeout/transient errors.
+    """
+    attempt = 0
+    backoff = INITIAL_BACKOFF
+    while True:
+        attempt += 1
+        async with _anthropic_semaphore:
+            try:
+                return await CLIENT.messages.create(**kwargs)
+            except RateLimitError as e:
+                # Honor Retry-After header when available
+                retry_after = None
+                try:
+                    # anthropic exceptions sometimes expose underlying response
+                    retry_after = getattr(
+                        getattr(e, "response", None),
+                        "headers", {}).get("retry-after")
+                except Exception:
+                    retry_after = None
+                if retry_after is not None:
+                    try:
+                        sleep_s = float(retry_after)
+                    except ValueError:
+                        sleep_s = backoff
+                else:
+                    sleep_s = backoff
+            except (APITimeoutError, APIConnectionError) as _:
+                sleep_s = backoff
+
+        if attempt >= MAX_RETRIES:
+            # Re-raise the last error if retries exhausted
+            raise
+
+        # Jittered exponential backoff
+        jitter = min(0.25, backoff * 0.1)
+        await asyncio.sleep(sleep_s + (jitter * (2 * (os.urandom(1)[0] / 255 - 0.5))))
+        backoff *= BACKOFF_MULTIPLIER
 
 
 async def run_agent_loop(
@@ -33,26 +101,24 @@ async def run_agent_loop(
     Returns:
         The submitted answer if submit_answer was called, otherwise None
     """
-    client = AsyncAnthropic()
     messages: list[MessageParam] = [{"role": "user", "content": prompt}]
 
     for step in range(max_steps):
         if verbose:
             print(f"\n=== Step {step + 1}/{max_steps} ===")
 
-        response = await client.messages.create(
+        response = await _anthropic_call_with_retries(
             model=model, max_tokens=MAX_TOKENS, tools=tools, messages=messages
         )
 
-        assert response.stop_reason in ["max_tokens", "tool_use", "end_turn"], (
-            f"unsupported stop_reason {response.stop_reason}"
-        )
+        assert response.stop_reason in [
+            "max_tokens", "tool_use", "end_turn"], (f"unsupported stop_reason {
+                response.stop_reason}")
         if response.stop_reason == "max_tokens":
             print(
                 f"Model reached max_tokens limit {MAX_TOKENS}. Increase "
                 "MAX_TOKENS, simplify your task, or update the code to provide "
-                "a message back to the model when it exceeds MAX_TOKENS."
-            )
+                "a message back to the model when it exceeds MAX_TOKENS.")
 
         # Track if we need to continue
         has_tool_use = False
@@ -78,9 +144,8 @@ async def run_agent_loop(
 
                     # Call the appropriate tool handler
                     if tool_name == "python_expression":
-                        assert (
-                            isinstance(tool_input, dict) and "expression" in tool_input
-                        )
+                        assert (isinstance(tool_input, dict)
+                                and "expression" in tool_input)
                         if verbose:
                             print("\nInput:")
                             print("```")
@@ -94,7 +159,8 @@ async def run_agent_loop(
                             print(result)
                             print("```")
                     elif tool_name == "submit_answer":
-                        assert isinstance(tool_input, dict) and "answer" in tool_input
+                        assert isinstance(
+                            tool_input, dict) and "answer" in tool_input
                         result = handler(tool_input["answer"])
                         submitted_answer = result["answer"]
                     else:
@@ -131,7 +197,8 @@ async def run_agent_loop(
             break
 
     if verbose:
-        print(f"\nReached maximum steps ({max_steps}) without submitting answer.")
+        print(
+            f"\nReached maximum steps ({max_steps}) without submitting answer.")
     return None
 
 

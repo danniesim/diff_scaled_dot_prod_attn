@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12.3"
 dependencies = [
     "anthropic>=0.67.0",
+    "numpy>=2.3.4",
     "pytest>=8.0.0",
     "pytest-asyncio>=0.21.0",
 ]
