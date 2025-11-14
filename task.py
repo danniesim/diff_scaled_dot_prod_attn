@@ -56,19 +56,19 @@ def submit_answer_tool(answer: Any) -> SubmitAnswerToolResult:
 
 # Tool definitions for Anthropic API
 TOOLS: list[ToolUnionParam] = [
-    {
-        "name": "python_expression",
-        "description": "Evaluates a Python expression",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "expression": {
-                    "type": "string",
-                    "description": "Will be passed to exec(). Use print() to output something. Returns stdout. ",
-                }},
-            "required": ["expression"],
-        },
-    },
+    # {
+    #     "name": "python_expression",
+    #     "description": "Evaluates a Python expression",
+    #     "input_schema": {
+    #         "type": "object",
+    #         "properties": {
+    #             "expression": {
+    #                 "type": "string",
+    #                 "description": "Will be passed to exec(). Use print() to output something. Returns stdout. ",
+    #             }},
+    #         "required": ["expression"],
+    #     },
+    # },
     {
         "name": "submit_answer",
         "description": "Submit the final answer",
@@ -110,16 +110,7 @@ Output = differential_attn @ V
 
 Use np.float32 for computations. Handle general batch_size.
 
-You can use the python_expression tool to test your code if needed, but do not include any test code, prints, or validation in the final submission.
-
-Once complete, submit only the function definition code (starting from 'import numpy as np' up to the return statement) as a string using the submit_answer tool. Do not add any extra code beyond the function itself.
-
-Example skeleton:
-import numpy as np
-
-def differential_scaled_dot_product_attention(Q, K, V, mask=None, lambda_sub=1.0):
-    # Your code here
-    return output
+Once complete, submit only the function definition code as a string using the submit_answer tool. Do not add any extra code beyond the function itself.
 """
 
 
