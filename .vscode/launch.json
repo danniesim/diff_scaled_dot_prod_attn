@@ -1,6 +1,16 @@
 {
   "version": "0.2.0",
   "configurations": [
-
+    {
+      "name": "Debug Tests",
+      "type": "debugpy",
+      "request": "launch",
+      "console": "internalConsole",
+      "justMyCode": false,
+      "env": {
+        "ANTHROPIC_CONCURRENCY": "3",
+        "ANTHROPIC_API_KEY": ""
+      }
+    }
   ]
 }
